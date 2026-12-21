@@ -14,10 +14,10 @@
 #   ssh     --jump is passed to ssh -J. The login needs passwordless sudo.
 #   docker  CONTAINER is a container name; used for CAPD nodes in CI.
 #
-# Exit status: 0 when every node reported itself contained; 1 when any did not, was
-# unreachable, or no node was selected; 2 on a usage error. An unreachable node is
-# named, never skipped: it may still be serving, so deal with it by hand (console,
-# power off, network quarantine).
+# Exit status: 0 when every node reported itself contained; 1 when any did not or was
+# unreachable; 2 on a usage error, including no nodes. An unreachable node is named,
+# never skipped: it may still be serving, so deal with it by hand (console, power
+# off, network quarantine).
 
 set -u
 
@@ -73,11 +73,6 @@ ssh | docker)
 	;;
 *) usage ;;
 esac
-
-if [ ${#targets[@]} -eq 0 ]; then
-	echo "error: no nodes selected" >&2
-	exit 1
-fi
 
 run_one() {
 	local target=$1
