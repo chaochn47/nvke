@@ -1,20 +1,29 @@
-# Contain nodes after a leaked cluster CA key
+# CA rotation
 
-This page describes how to stop the Kubernetes components on a workload cluster's nodes after a cluster certificate authority (CA) private key has leaked, so that whoever holds the key cannot reach the API server, etcd or the kubelets. The scripts run over SSH, so they work when the NVKE management plane cannot reach the nodes, and on worker nodes it does not manage.
+This page describes what to do about a workload cluster's certificate authorities (CAs) in two scenarios: an emergency, where a CA private key has leaked, and a planned replacement.
+
+| Scenario | When | What NVKE provides |
+|---|---|---|
+| [Emergency rotation](#emergency-rotation) | A cluster CA private key leaked, and you must cut off whoever holds it now. | Scripts that stop the kubelet, `kube-apiserver` and etcd on the nodes. |
+| [Planned rotation](#planned-rotation) | You want to replace a CA on a schedule, with no key compromise. | No rotation. |
+
+## Emergency rotation
 
 > **Warning:** Containment takes the cluster down on purpose. It kills the kubelet, the `kube-apiserver` container and the `etcd` container on every node you target, with no drain and no graceful shutdown. The cluster API is unavailable until you restore the nodes.
 
-> **Note:** Containment is the right response when a CA key leaked through an API or an RPC and the nodes themselves are still trusted. If someone had root on a control-plane node, they also hold the service-account signing key, the etcd encryption keys and the bootstrap tokens, which containment does not rotate. Rebuild that node instead.
+> **Note:** Use this when a CA key leaked through an API or an RPC and the nodes themselves are still trusted. If someone had root on a control-plane node, they also hold the service-account signing key, the etcd encryption keys and the bootstrap tokens, which containment does not rotate. Rebuild that node instead.
 
-This page covers containment only. The scripts do not issue a new CA, and the cluster stays contained until you reverse it on each node. See [OSS alpha credential operations](credential-lifecycle.md) for what NVKE supports for CAs.
+The first step of an emergency is to contain the cluster: stop the kubelet, `kube-apiserver` and etcd on every node, so that nothing the leaked key signs is accepted. The scripts run over SSH, so they work when the NVKE management plane cannot reach the nodes, and on worker nodes it does not manage.
 
-## Before you begin
+### Step 1: contain the nodes
+
+#### Before you begin
 
 - You can SSH to every node of the cluster as a user with passwordless `sudo`. Authentication must work without a prompt, because the script runs `ssh` in batch mode. If the nodes are behind a jump host, you can reach it too.
 - You have the node hostnames or IP addresses. Include every control-plane node and every worker node you want to stop.
 - You have a local copy of `agent/scripts/nvke-contain-remote.sh` and `agent/scripts/nvke-contain-node.sh` from the `dsx-ai-factory/nvke` repository, in the same directory, and `bash` and `ssh` on your machine.
 
-## What the scripts do
+#### What the scripts do
 
 `nvke-contain-node.sh` runs on one node, as root. It does two things:
 
@@ -25,7 +34,7 @@ Every node gets both steps, whether it is a control-plane node or a worker. On a
 
 `nvke-contain-remote.sh` runs on your machine. It copies the node script to each host you list, runs them all at the same time, and reports one result per host. There is no batching and no health check between nodes.
 
-## Contain the nodes
+#### Contain the nodes
 
 1. Run the remote script with the hosts to contain.
 
@@ -84,7 +93,7 @@ etcd	verified
 contained=true
 ```
 
-## Verify
+#### Verify containment
 
 On any contained node, confirm that the kubelet is masked and stopped, and that no `kube-apiserver` or `etcd` container is running:
 
@@ -100,9 +109,13 @@ curl -k --max-time 5 https://<API_ENDPOINT>/readyz
 
 Replace `<API_ENDPOINT>` with the cluster's API server address and port.
 
-## Reverse containment on a node
+### After containment
 
-Reverse containment only after a false alarm, or after the leaked CA is replaced. The components that start again still trust whatever CA is on the node, so reversing on a cluster whose CA is still compromised reopens access for the key holder.
+The scripts stop the cluster. They do not issue a new CA or restore access, and NVKE has no procedure that replaces a cluster CA. The cluster stays contained until you reverse containment on each node.
+
+#### Reverse containment on a node
+
+Reverse containment only after a false alarm. The components that start again still trust the CA on the node, so reversing on a cluster whose CA is still compromised reopens access for the key holder.
 
 1. Unmask the kubelet.
 
@@ -125,6 +138,6 @@ Reverse containment only after a false alarm, or after the leaked CA is replaced
 
 The kubelet starts the control-plane static pods again from their manifests.
 
-## Next steps
+## Planned rotation
 
-- [OSS alpha credential operations](credential-lifecycle.md)
+NVKE does not rotate cluster CAs in place. It renews leaf certificates and leaves the existing kubernetes, front-proxy and etcd CAs unchanged. See [OSS alpha credential operations](credential-lifecycle.md) for what NVKE supports for each credential.
