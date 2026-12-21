@@ -28,7 +28,6 @@ const (
 	kubeletUnitPath     = "/etc/systemd/system/kubelet.service"
 	containedUnitSuffix = ".nvke-contained"
 
-	stopVerb        = "stop"
 	containAttempts = 5
 )
 
@@ -91,7 +90,6 @@ func (s *NodeAgentServer) containKubelet(ctx context.Context, runner nvkeutils.C
 	var enabledState, activeState string
 	for attempt := 1; attempt <= containAttempts; attempt++ {
 		bestEffort(ctx, runner, "systemctl", "kill", "--kill-whom=all", "--signal=SIGKILL", kubeletServiceName)
-		bestEffort(ctx, runner, "systemctl", stopVerb, kubeletServiceName)
 
 		enabledState = systemctlState(runner, "is-enabled", kubeletServiceName)
 		activeState = systemctlState(runner, "is-active", kubeletServiceName)
@@ -157,7 +155,7 @@ func containStaticPod(ctx context.Context, runner nvkeutils.CommandRunner, conta
 				return step
 			}
 			for _, id := range ids {
-				bestEffort(ctx, runner, "crictl", stopVerb, "--timeout", "0", id)
+				bestEffort(ctx, runner, "crictl", "stop", "--timeout", "0", id)
 			}
 		}
 		if !waitContainInterval(ctx) {

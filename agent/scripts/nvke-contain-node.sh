@@ -60,7 +60,6 @@ contain_kubelet() {
 	i=1
 	while [ "$i" -le "$attempts" ]; do
 		systemctl kill --kill-whom=all --signal=SIGKILL "$kubelet_unit" >/dev/null 2>&1 || true
-		systemctl stop "$kubelet_unit" >/dev/null 2>&1 || true
 
 		# These exit non-zero for the states looked for, so only the output is read.
 		enabled=$(systemctl is-enabled "$kubelet_unit" 2>/dev/null)
