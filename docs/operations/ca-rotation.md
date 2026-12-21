@@ -10,9 +10,7 @@ This page describes how to rotate a workload cluster's certificate authorities (
 
 Stop the kubelet, `kube-apiserver` and etcd on the nodes of a managed cluster, control plane and workers:
 
-```bash
-nvkectl cluster contain --name <CLUSTER_NAME>
-```
+WIP
 
 For control-plane nodes the NVKE controller cannot reach, and for worker nodes NVKE does not manage, run the script from `agent/scripts`:
 
