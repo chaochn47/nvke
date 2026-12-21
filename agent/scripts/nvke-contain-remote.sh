@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Run nvke-contain-node.sh on many nodes at once, for a leaked cluster CA key when
-# the NVKE controller cannot reach the node agents, and on workers it does not
-# manage. All nodes in parallel, no batching, no health gate: speed is the point.
-# The node script is piped to a root shell, so nothing has to be installed first.
+# Run from your own machine: contain many nodes over ssh by running
+# nvke-contain-node.sh on each of them, for a leaked cluster CA key when the NVKE
+# controller cannot reach the node agents, and on workers it does not manage. All
+# nodes in parallel, no batching, no health gate: speed is the point. The node
+# script is piped to a root shell, so nothing has to be installed first.
 #
-#   nvke-contain-fanout.sh ssh    [--login USER] [--jump HOST] HOST [HOST...]
-#   nvke-contain-fanout.sh docker CONTAINER [CONTAINER...]
+#   nvke-contain-remote.sh ssh    [--login USER] [--jump HOST] HOST [HOST...]
+#   nvke-contain-remote.sh docker CONTAINER [CONTAINER...]
 #
 #   ssh     --jump is passed to ssh -J. The login needs passwordless sudo.
 #   docker  CONTAINER is a container name; used for CAPD nodes in CI.
@@ -26,8 +27,8 @@ node_script=${NVKE_CONTAIN_NODE_SCRIPT:-$script_dir/nvke-contain-node.sh}
 usage() {
 	cat >&2 <<'EOF'
 usage:
-  nvke-contain-fanout.sh ssh    [--login USER] [--jump HOST] HOST [HOST...]
-  nvke-contain-fanout.sh docker CONTAINER [CONTAINER...]
+  nvke-contain-remote.sh ssh    [--login USER] [--jump HOST] HOST [HOST...]
+  nvke-contain-remote.sh docker CONTAINER [CONTAINER...]
 EOF
 	exit 2
 }

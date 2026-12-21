@@ -20,7 +20,7 @@ import (
 
 const (
 	nodeScriptPath   = "../../scripts/nvke-contain-node.sh"
-	fanoutScriptPath = "../../scripts/nvke-contain-fanout.sh"
+	remoteScriptPath = "../../scripts/nvke-contain-remote.sh"
 )
 
 const systemctlStub = `#!/bin/sh
@@ -228,11 +228,11 @@ func TestContainNodeScriptDoesNotTreatAFailedListingAsEmpty(t *testing.T) {
 	assert.Contains(t, out, "kubelet\tverified")
 }
 
-func TestContainFanoutDocker(t *testing.T) {
+func TestContainRemoteDocker(t *testing.T) {
 	t.Run("every node contained", func(t *testing.T) {
 		f := newContainFixture(t)
 
-		out, rc := f.run("bash", fanoutScriptPath, "docker", "node-a", "node-b")
+		out, rc := f.run("bash", remoteScriptPath, "docker", "node-a", "node-b")
 
 		assert.Equal(t, 0, rc, out)
 		assert.Contains(t, out, "all 2 node(s) contained")
@@ -244,7 +244,7 @@ func TestContainFanoutDocker(t *testing.T) {
 	t.Run("an unreachable node is named and fails the run", func(t *testing.T) {
 		f := newContainFixture(t)
 
-		out, rc := f.run("bash", fanoutScriptPath, "docker", "node-a", "down-b")
+		out, rc := f.run("bash", remoteScriptPath, "docker", "node-a", "down-b")
 
 		assert.Equal(t, 1, rc, out)
 		assert.Regexp(t, `down-b\s+UNREACHABLE \(exit 255\)`, out)
@@ -256,7 +256,7 @@ func TestContainFanoutDocker(t *testing.T) {
 		f := newContainFixture(t)
 		f.write("immortal.etcd", "")
 
-		out, rc := f.run("bash", fanoutScriptPath, "docker", "node-a")
+		out, rc := f.run("bash", remoteScriptPath, "docker", "node-a")
 
 		assert.Equal(t, 1, rc, out)
 		assert.Regexp(t, `node-a\s+NOT CONTAINED`, out)
@@ -264,7 +264,7 @@ func TestContainFanoutDocker(t *testing.T) {
 	})
 }
 
-func TestContainFanoutUsageErrors(t *testing.T) {
+func TestContainRemoteUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no transport":      {},
 		"unknown transport": {"carrier-pigeon", "node-a"},
@@ -273,7 +273,7 @@ func TestContainFanoutUsageErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newContainFixture(t)
 
-			out, rc := f.run("bash", append([]string{fanoutScriptPath}, args...)...)
+			out, rc := f.run("bash", append([]string{remoteScriptPath}, args...)...)
 
 			assert.Equal(t, 2, rc, out)
 			assert.Contains(t, out, "usage:")
