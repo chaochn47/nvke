@@ -16,10 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These tests run the break-glass scripts for real, with systemctl, crictl and
-// docker replaced by stubs on PATH that keep their state in files. They check the
-// scripts' logic and their exit-status contract; the dedicated PKI lane checks that
-// the same steps work on a real node.
+// These run the break-glass scripts with systemctl, crictl and docker stubbed on PATH.
 
 const (
 	nodeScriptPath   = "../../scripts/nvke-contain-node.sh"
@@ -106,8 +103,6 @@ func newContainFixture(t *testing.T) *containFixture {
 	return f
 }
 
-// unitFile is where the stubbed kubelet unit would live. It does not exist until a
-// test creates it.
 func (f *containFixture) unitFile() string {
 	return filepath.Join(f.dir, "kubelet.service")
 }
@@ -170,7 +165,6 @@ func TestContainNodeScriptContainsEverything(t *testing.T) {
 	assert.Empty(t, strings.TrimSpace(f.read("containers.kube-apiserver")))
 }
 
-// systemctl mask will not replace a regular unit file, so the script must park it.
 func TestContainNodeScriptParksAKubeletUnitThatIsARegularFile(t *testing.T) {
 	f := newContainFixture(t)
 	f.write("kubelet.service", "[Unit]\nDescription=kubelet\n")

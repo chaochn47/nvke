@@ -23,34 +23,23 @@ import (
 	nvkeutils "github.com/dsx-ai-factory/nvke/agent/pkg/utils"
 )
 
-// containRunner fakes systemctl and crictl for ContainNode. It models state, not
-// scripts: killing the kubelet changes what is-active reports, and stopping a
-// container removes it from the listing, so a test asserts on the end state and
-// on the order of the calls.
+// containRunner fakes systemctl and crictl with state: killing the kubelet changes
+// what is-active reports, and stopping a container removes it from the listing.
 type containRunner struct {
 	mu    sync.Mutex
 	calls []string
 
-	// kubeletEnabled and kubeletActive are what systemctl is-enabled and is-active
-	// print. mask sets the first; a successful kill sets the second to "inactive".
-	kubeletEnabled string
-	kubeletActive  string
-	// kubeletSurvivesKill keeps the kubelet "active" however often it is killed.
+	kubeletEnabled      string
+	kubeletActive       string
 	kubeletSurvivesKill bool
-	// killErr is the exit status of systemctl kill. Exit statuses are not what the
-	// code under test relies on, so most tests leave it nil and one sets it to prove
-	// it is ignored.
-	killErr error
-	// unitFile, when set, is where the kubelet unit lives. Like systemd, mask fails
-	// while a regular file is there, because it will not replace one.
+	killErr             error
+	// unitFile is where the kubelet unit lives; like systemd, mask fails while a
+	// regular file is there.
 	unitFile string
 
-	// containers is the running container IDs per container name.
 	containers map[string][]string
-	// survivors never leave the listing, whatever is done to them.
-	survivors map[string]bool
-	// listErr fails crictl ps.
-	listErr error
+	survivors  map[string]bool
+	listErr    error
 }
 
 func newContainRunner() *containRunner {
@@ -207,8 +196,7 @@ func TestContainNodeControlPlane(t *testing.T) {
 		assert.Empty(t, step.GetDetail())
 	}
 
-	// The kubelet is masked before it is killed, and it goes before any container,
-	// so nothing can restart a static pod or the kubelet itself.
+	// Mask, then kill the kubelet, then the containers: nothing can restart them.
 	mask := runner.callIndex("systemctl mask kubelet")
 	kill := runner.callIndex("systemctl kill")
 	crictlStop := runner.callIndex("crictl stop")
@@ -216,7 +204,6 @@ func TestContainNodeControlPlane(t *testing.T) {
 	assert.Less(t, mask, kill)
 	assert.Less(t, kill, crictlStop)
 
-	// SIGKILL through the CRI, not a grace period.
 	assert.True(t, runner.hasCall("crictl stop --timeout 0 api-1"))
 	assert.True(t, runner.hasCall("crictl stop --timeout 0 etcd-1"))
 	assert.True(t, runner.hasCall("systemctl kill --kill-whom=all --signal=SIGKILL kubelet"))
@@ -260,9 +247,7 @@ func TestContainNodeIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, first.GetContained())
 
-	// The second call finds a masked, stopped kubelet and no containers. systemctl
-	// kill on a stopped unit fails; the call must still report contained, because
-	// the state is what counts.
+	// systemctl kill on a stopped unit fails; the state is what counts.
 	runner.killErr = errors.New("Unit kubelet.service is not loaded")
 	second, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
 
@@ -283,7 +268,6 @@ func TestContainNodeReportsAKubeletThatWillNotDieAndStillKillsTheRest(t *testing
 	steps := stepsByName(response)
 	assert.False(t, steps["kubelet"].GetVerified())
 	assert.Contains(t, steps["kubelet"].GetDetail(), "active")
-	// A live kubelet is no reason to leave the apiserver and etcd running.
 	assert.True(t, steps["kube-apiserver"].GetVerified())
 	assert.True(t, steps["etcd"].GetVerified())
 }
@@ -312,8 +296,6 @@ func TestContainNodeReportsAnUnreachableRuntime(t *testing.T) {
 
 	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
 
-	// Not a gRPC error: the kubelet step still ran and held, and the caller needs
-	// the per-step result to see which parts did.
 	require.NoError(t, err)
 	assert.False(t, response.GetContained())
 	steps := stepsByName(response)
@@ -329,8 +311,7 @@ func TestContainNodeRejectsANilRequest(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
-// Containment must not queue behind a graceful shutdown, a defragmentation or a
-// certificate renewal, which hold this lock for minutes.
+// Containment must not queue behind operations that hold this lock for minutes.
 func TestContainNodeDoesNotWaitForTheStaticPodMutationLock(t *testing.T) {
 	fastContain(t)
 	server := containTestServer(ControlPlaneRole, newContainRunner())
@@ -350,9 +331,8 @@ func TestContainNodeDoesNotWaitForTheStaticPodMutationLock(t *testing.T) {
 	}
 }
 
-// systemctl mask will not replace a regular file in /etc/systemd/system, which is
-// where some node images keep the kubelet unit. The unit has to be parked first, or
-// the kubelet stays unmasked and a reboot brings it, etcd and the apiserver back.
+// Without parking a regular unit file, mask fails and a reboot brings the kubelet,
+// etcd and the apiserver back.
 func TestContainNodeParksAKubeletUnitThatIsARegularFile(t *testing.T) {
 	fastContain(t)
 	root := t.TempDir()
@@ -374,7 +354,6 @@ func TestContainNodeParksAKubeletUnitThatIsARegularFile(t *testing.T) {
 	require.NoError(t, err, "the unit is kept for recovery, not destroyed")
 	assert.Equal(t, "[Unit]\nDescription=kubelet\n", string(parked))
 
-	// A second call finds the unit already parked and masked.
 	again, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
 	require.NoError(t, err)
 	assert.True(t, again.GetContained())

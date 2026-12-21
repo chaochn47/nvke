@@ -78,8 +78,6 @@ if [ ${#targets[@]} -eq 0 ]; then
 	exit 1
 fi
 
-# run_one pipes the node script to a root shell on one target. Its exit status is
-# the node script's, or the transport's when the script never ran.
 run_one() {
 	local target=$1
 	case $transport in
@@ -120,7 +118,6 @@ for i in "${!targets[@]}"; do
 	esac
 	[ "$rc" = 0 ] || failed=$((failed + 1))
 	printf '%-40s %s\n' "${targets[$i]}" "$state"
-	# Show what the node said for anything that is not clean.
 	if [ "$rc" != 0 ]; then
 		sed 's/^/    /' "$results/$i.out"
 	fi

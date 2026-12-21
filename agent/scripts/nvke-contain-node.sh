@@ -39,7 +39,6 @@ kubelet_unit_file=${NVKE_CONTAIN_KUBELET_UNIT_FILE:-/etc/systemd/system/kubelet.
 
 contained=true
 
-# report records one step's outcome: name, "verified" or "FAILED", and a detail.
 report() {
 	if [ "$2" = verified ]; then
 		printf '%s\t%s\n' "$1" "$2"
@@ -50,10 +49,7 @@ report() {
 }
 
 contain_kubelet() {
-	# systemctl mask refuses to replace a regular file in /etc/systemd/system, which
-	# is where some node images put the kubelet unit, and --force would destroy the
-	# only copy. Park it instead. A masked unit is a symlink to /dev/null, so a second
-	# run finds no regular file and does nothing here.
+	# mask will not replace a regular file, and --force would destroy the only copy.
 	if [ -f "$kubelet_unit_file" ] && [ ! -L "$kubelet_unit_file" ]; then
 		mv "$kubelet_unit_file" "$kubelet_unit_file.nvke-contained" >/dev/null 2>&1 || true
 	fi
@@ -63,13 +59,10 @@ contain_kubelet() {
 	active=
 	i=1
 	while [ "$i" -le "$attempts" ]; do
-		# Exit statuses are ignored: the unit may already be stopped, and what counts
-		# is the state it ends in.
 		systemctl kill --kill-whom=all --signal=SIGKILL "$kubelet_unit" >/dev/null 2>&1 || true
 		systemctl stop "$kubelet_unit" >/dev/null 2>&1 || true
 
-		# These exit non-zero for the very states being looked for (masked, inactive),
-		# so only their output is read.
+		# These exit non-zero for the states looked for, so only the output is read.
 		enabled=$(systemctl is-enabled "$kubelet_unit" 2>/dev/null)
 		active=$(systemctl is-active "$kubelet_unit" 2>/dev/null)
 		case $enabled in
@@ -89,8 +82,6 @@ contain_kubelet() {
 	report kubelet FAILED "unit is '$enabled' and '$active', want masked and not running"
 }
 
-# contain_container kills every running container with the given name and checks
-# none is left.
 contain_container() {
 	name=$1
 	if ! command -v crictl >/dev/null 2>&1; then
@@ -102,8 +93,7 @@ contain_container() {
 	listed=false
 	i=1
 	while [ "$i" -le "$attempts" ]; do
-		# A failed listing is not an empty one: an unreachable runtime must not read as
-		# "nothing running".
+		# A failed listing is not an empty one.
 		if ! ids=$(crictl ps --label "io.kubernetes.container.name=$name" -q 2>/dev/null); then
 			ids=
 			listed=false
@@ -121,7 +111,7 @@ contain_container() {
 		sleep "$interval"
 	done
 
-	# The last attempt ends in a kill and a pause, so look once more before giving up.
+	# The last attempt ends in a kill, so look once more.
 	if ids=$(crictl ps --label "io.kubernetes.container.name=$name" -q 2>/dev/null) && [ -z "$ids" ]; then
 		report "$name" verified
 		return
