@@ -3,29 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Run nvke-contain-node.sh on many nodes at once, for a leaked cluster CA key when
-# the NVKE controller cannot reach the node agents, and on worker nodes the
-# controller does not manage. Every node is contained in parallel, with no batching
-# and no health gate: speed is the point.
+# the NVKE controller cannot reach the node agents, and on workers it does not
+# manage. All nodes in parallel, no batching, no health gate: speed is the point.
+# The node script is piped to a root shell, so nothing has to be installed first.
 #
-# The node script is piped to a root shell over the transport, so nothing has to be
-# installed on the nodes first.
-#
-# Usage:
 #   nvke-contain-fanout.sh ssh    [--login USER] [--jump HOST] HOST [HOST...]
 #   nvke-contain-fanout.sh docker CONTAINER [CONTAINER...]
 #
-#   ssh     HOST is anything ssh accepts; --jump is passed to ssh -J. The login must be
-#           able to run sudo without a password.
+#   ssh     --jump is passed to ssh -J. The login needs passwordless sudo.
 #   docker  CONTAINER is a container name; used for CAPD nodes in CI.
 #
-# Exit status:
-#   0  every node reported itself contained
-#   1  at least one node did not, was not reachable, or no node was selected
-#   2  usage error
-#
-# A node that could not be reached is reported by name, never skipped silently: it
-# may still be serving. Deal with it by hand (console, power off, network
-# quarantine) before treating the cluster as contained.
+# Exit status: 0 when every node reported itself contained; 1 when any did not, was
+# unreachable, or no node was selected; 2 on a usage error. An unreachable node is
+# named, never skipped: it may still be serving, so deal with it by hand (console,
+# power off, network quarantine).
 
 set -u
 

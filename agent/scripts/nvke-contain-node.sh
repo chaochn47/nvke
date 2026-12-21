@@ -2,42 +2,33 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Break-glass containment for one node: the same thing the node agent's
-# ContainNode RPC does, for when the NVKE controller cannot reach the agent.
-#
-# It forcibly takes the node's Kubernetes components out of service, for a leaked
-# cluster CA key. Availability is sacrificed on purpose: there is no drain, no
-# graceful shutdown and no readiness gate.
+# Break-glass containment for one node: what the node agent's ContainNode RPC does,
+# for when the NVKE controller cannot reach the agent. For a leaked cluster CA key.
+# It sacrifices availability on purpose: no drain, no graceful shutdown.
 #
 #   1. Mask the kubelet, so a reboot or any restart of the unit cannot bring it
-#      back, then kill it. A unit that is a regular file in /etc/systemd/system
-#      cannot be masked in place, so it is first renamed to kubelet.service.nvke-contained.
-#      Recovery is `systemctl unmask kubelet`, renaming the unit back, and
-#      `systemctl enable --now kubelet`: masking also removes the boot enablement.
+#      back, then kill it. A kubelet unit that is a regular file in
+#      /etc/systemd/system cannot be masked in place, so it is renamed to
+#      kubelet.service.nvke-contained first. Recovery is `systemctl unmask kubelet`,
+#      renaming the unit back, and `systemctl enable --now kubelet` (masking also
+#      removes the boot enablement).
 #   2. Kill the kube-apiserver and etcd containers through the CRI with a zero
-#      timeout, which sends SIGKILL at once. The kubelet goes first so nothing
-#      restarts them.
+#      timeout (SIGKILL at once). The kubelet goes first so nothing restarts them.
 #
-# Every node gets all of it, worker or control plane: a worker has no such
-# containers, and killing none is harmless. Leaving one alive because the role
-# could not be read is not.
+# Every node gets all of it, worker or control plane: killing a container that is
+# not there is harmless, and leaving one alive because the role was unreadable is
+# not. Each step is judged by the state it leaves, so it is safe to run again.
 #
-# Each step is judged by the state it leaves, so it is safe to run again.
-#
-# Run as root, normally piped to a shell so nothing has to be installed first:
+# Run as root, piped to a shell so nothing has to be installed first:
 #
 #   sudo sh -s < nvke-contain-node.sh
 #
-# Exit status: 0 when every step was verified, 1 when any was not. The node may
-# still be serving after a 1; treat it as not contained. Any other status comes
-# from whatever ran the script (the transport) and means it did not run to the
-# end.
+# Exit status: 0 when every step was verified, 1 when any was not (the node may
+# still be serving; treat it as not contained). Anything else came from the
+# transport and means the script did not run to the end.
 #
-# nvke-contain-fanout.sh runs this on many nodes at once.
-#
-# Environment (for tests):
-#   NVKE_CONTAIN_ATTEMPTS  how many times a step retries before it gives up (5)
-#   NVKE_CONTAIN_INTERVAL  seconds between attempts (1)
+# Test overrides: NVKE_CONTAIN_ATTEMPTS (5), NVKE_CONTAIN_INTERVAL (1, seconds),
+# NVKE_CONTAIN_KUBELET_UNIT_FILE.
 
 set -u
 

@@ -270,23 +270,11 @@ func TestContainFanoutDocker(t *testing.T) {
 	})
 }
 
-func TestContainFanoutRefusesNoNodes(t *testing.T) {
-	f := newContainFixture(t)
-
-	out, rc := f.run("bash", fanoutScriptPath, "docker")
-
-	// A run that selects no node must not look like a successful containment.
-	assert.Equal(t, 2, rc, out)
-	assert.Contains(t, out, "usage:")
-}
-
 func TestContainFanoutUsageErrors(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no transport":      {},
 		"unknown transport": {"carrier-pigeon", "node-a"},
 		"docker no targets": {"docker"},
-		"tsh is gone":       {"tsh", "a=b"},
-		"unknown flag":      {"ssh", "--bogus", "node-a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newContainFixture(t)

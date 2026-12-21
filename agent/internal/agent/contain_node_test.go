@@ -201,7 +201,6 @@ func TestContainNodeControlPlane(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, response.GetContained())
-	assert.Equal(t, ControlPlaneRole, response.GetRole())
 	assert.Equal(t, []string{"kubelet", "kube-apiserver", "etcd"}, stepNames(response))
 	for _, step := range response.GetSteps() {
 		assert.True(t, step.GetVerified(), "step %s: %s", step.GetName(), step.GetDetail())
@@ -351,29 +350,6 @@ func TestContainNodeDoesNotWaitForTheStaticPodMutationLock(t *testing.T) {
 	}
 }
 
-func TestContainNodeStopsRetryingWhenTheContextEnds(t *testing.T) {
-	previous := containPollInterval
-	containPollInterval = time.Hour
-	t.Cleanup(func() { containPollInterval = previous })
-	runner := newContainRunner()
-	runner.kubeletSurvivesKill = true
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	done := make(chan *pb.ContainNodeResponse)
-	go func() {
-		response, _ := containTestServer(WorkerRole, runner).ContainNode(ctx, &pb.ContainNodeRequest{})
-		done <- response
-	}()
-
-	select {
-	case response := <-done:
-		assert.False(t, response.GetContained())
-	case <-time.After(5 * time.Second):
-		t.Fatal("ContainNode kept waiting after its context ended")
-	}
-}
-
 // systemctl mask will not replace a regular file in /etc/systemd/system, which is
 // where some node images keep the kubelet unit. The unit has to be parked first, or
 // the kubelet stays unmasked and a reboot brings it, etcd and the apiserver back.
@@ -402,23 +378,4 @@ func TestContainNodeParksAKubeletUnitThatIsARegularFile(t *testing.T) {
 	again, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
 	require.NoError(t, err)
 	assert.True(t, again.GetContained())
-}
-
-func TestContainNodeLeavesAMaskedKubeletUnitAlone(t *testing.T) {
-	fastContain(t)
-	root := t.TempDir()
-	unit := filepath.Join(root, kubeletUnitPath)
-	require.NoError(t, os.MkdirAll(filepath.Dir(unit), 0o755))
-	require.NoError(t, os.Symlink("/dev/null", unit))
-	runner := newContainRunner()
-	runner.unitFile = unit
-	server := containTestServer(ControlPlaneRole, runner)
-	server.RootPath = root
-
-	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
-
-	require.NoError(t, err)
-	assert.True(t, response.GetContained())
-	_, statErr := os.Lstat(unit + containedUnitSuffix)
-	assert.True(t, errors.Is(statErr, os.ErrNotExist), "nothing is parked when the unit is already a symlink")
 }

@@ -387,27 +387,22 @@ type NodeAgentClient interface {
 	//	                     non-canonical file path, content over 1 MiB, or a
 	//	                     malformed flag op).
 	PatchAPIServerManifest(ctx context.Context, in *PatchAPIServerManifestRequest, opts ...grpc.CallOption) (*PatchAPIServerManifestResponse, error)
-	// ContainNode immediately and forcibly takes this node's Kubernetes
-	// components out of service, for a leaked cluster CA key. It sacrifices
-	// availability on purpose: there is no drain, no graceful shutdown and no
-	// readiness gate.
+	// ContainNode forcibly takes this node's Kubernetes components out of service,
+	// for a leaked cluster CA key. It sacrifices availability on purpose: no drain,
+	// no graceful shutdown, no readiness gate.
 	//
-	// Every node: the kubelet is masked, so a reboot or any other restart of the
-	// unit cannot bring it back, and then it is killed. Control-plane nodes (and a
-	// node whose role is not recorded, which gets the superset) also kill the
-	// kube-apiserver and etcd containers through the CRI. The kubelet goes first
-	// so nothing restarts the static pods.
+	// Every node: the kubelet is masked, so a reboot or any restart of the unit
+	// cannot bring it back, and then killed. Control-plane nodes, and a node whose
+	// role is not recorded, also kill the kube-apiserver and etcd containers through
+	// the CRI. The kubelet goes first so nothing restarts the static pods.
 	//
 	// It does not take the static-pod mutation lock, so it never queues behind a
-	// graceful shutdown, a defragmentation or a certificate renewal.
-	//
-	// Idempotent: each step is judged by the state it leaves, not by the exit
-	// status of its command, so a re-run on a contained node reports contained.
+	// graceful shutdown, defragmentation or certificate renewal. It is idempotent:
+	// each step is judged by the state it leaves, not by a command's exit status.
 	//
 	// Two-lane contract: whether the node is contained, and what each step found,
 	// ride on the response with a NIL gRPC error, so a partial containment is not
-	// mistaken for success. A gRPC error is returned only when the request could
-	// not be attempted.
+	// mistaken for success. A gRPC error means the request could not be attempted.
 	ContainNode(ctx context.Context, in *ContainNodeRequest, opts ...grpc.CallOption) (*ContainNodeResponse, error)
 	// BeginSharedMaterialReceive creates a one-time key on a joining
 	// control-plane node for cluster_id, replacing any pending key, and returns
@@ -1379,27 +1374,22 @@ type NodeAgentServer interface {
 	//	                     non-canonical file path, content over 1 MiB, or a
 	//	                     malformed flag op).
 	PatchAPIServerManifest(context.Context, *PatchAPIServerManifestRequest) (*PatchAPIServerManifestResponse, error)
-	// ContainNode immediately and forcibly takes this node's Kubernetes
-	// components out of service, for a leaked cluster CA key. It sacrifices
-	// availability on purpose: there is no drain, no graceful shutdown and no
-	// readiness gate.
+	// ContainNode forcibly takes this node's Kubernetes components out of service,
+	// for a leaked cluster CA key. It sacrifices availability on purpose: no drain,
+	// no graceful shutdown, no readiness gate.
 	//
-	// Every node: the kubelet is masked, so a reboot or any other restart of the
-	// unit cannot bring it back, and then it is killed. Control-plane nodes (and a
-	// node whose role is not recorded, which gets the superset) also kill the
-	// kube-apiserver and etcd containers through the CRI. The kubelet goes first
-	// so nothing restarts the static pods.
+	// Every node: the kubelet is masked, so a reboot or any restart of the unit
+	// cannot bring it back, and then killed. Control-plane nodes, and a node whose
+	// role is not recorded, also kill the kube-apiserver and etcd containers through
+	// the CRI. The kubelet goes first so nothing restarts the static pods.
 	//
 	// It does not take the static-pod mutation lock, so it never queues behind a
-	// graceful shutdown, a defragmentation or a certificate renewal.
-	//
-	// Idempotent: each step is judged by the state it leaves, not by the exit
-	// status of its command, so a re-run on a contained node reports contained.
+	// graceful shutdown, defragmentation or certificate renewal. It is idempotent:
+	// each step is judged by the state it leaves, not by a command's exit status.
 	//
 	// Two-lane contract: whether the node is contained, and what each step found,
 	// ride on the response with a NIL gRPC error, so a partial containment is not
-	// mistaken for success. A gRPC error is returned only when the request could
-	// not be attempted.
+	// mistaken for success. A gRPC error means the request could not be attempted.
 	ContainNode(context.Context, *ContainNodeRequest) (*ContainNodeResponse, error)
 	// BeginSharedMaterialReceive creates a one-time key on a joining
 	// control-plane node for cluster_id, replacing any pending key, and returns
