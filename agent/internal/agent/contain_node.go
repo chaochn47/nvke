@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -21,6 +22,14 @@ const (
 	containStepKubelet       = "kubelet"
 	containStepKubeAPIServer = "kube-apiserver"
 	containStepEtcd          = "etcd"
+
+	// kubeletUnitPath is where some node images keep the kubelet unit, as a regular
+	// file. systemctl mask will not replace it, so ContainNode parks it first.
+	kubeletUnitPath = "/etc/systemd/system/kubelet.service"
+	// containedUnitSuffix names the parked unit. Recovery unmasks the kubelet,
+	// renames the unit back and enables it again, because masking removes the boot
+	// enablement.
+	containedUnitSuffix = ".nvke-contained"
 
 	// stopVerb is the stop subcommand of both systemctl and crictl.
 	stopVerb = "stop"
@@ -67,7 +76,7 @@ func (s *NodeAgentServer) ContainNode(ctx context.Context, req *pb.ContainNodeRe
 		runner = &nvkeutils.ExecRunner{}
 	}
 
-	steps := []*pb.ContainNodeStep{containKubelet(ctx, runner)}
+	steps := []*pb.ContainNodeStep{s.containKubelet(ctx, runner)}
 	// A worker has nothing but the kubelet to stop. A node with no recorded role gets
 	// the control-plane steps too: killing a container that is not there is harmless,
 	// and leaving one alive because the role was missing is not.
@@ -96,8 +105,10 @@ func (s *NodeAgentServer) ContainNode(ctx context.Context, req *pb.ContainNodeRe
 // agent has two of its own) can start it again, and then kills it. Command exit
 // statuses are logged and otherwise ignored: the unit may already be masked or
 // stopped, and what counts is the state it ends in.
-func containKubelet(ctx context.Context, runner nvkeutils.CommandRunner) *pb.ContainNodeStep {
+func (s *NodeAgentServer) containKubelet(ctx context.Context, runner nvkeutils.CommandRunner) *pb.ContainNodeStep {
 	step := &pb.ContainNodeStep{Name: containStepKubelet}
+
+	s.parkKubeletUnit(ctx)
 
 	if out, err := runner.Run("systemctl", []string{"mask", kubeletServiceName}, nil); err != nil {
 		slog.WarnContext(ctx, "systemctl mask kubelet failed", "err", err, "output", strings.TrimSpace(string(out)))
@@ -125,6 +136,21 @@ func containKubelet(ctx context.Context, runner nvkeutils.CommandRunner) *pb.Con
 	}
 	step.Detail = fmt.Sprintf("kubelet unit is %q and %q, want masked and not running", enabledState, activeState)
 	return step
+}
+
+// parkKubeletUnit renames the kubelet unit when it is a regular file in
+// /etc/systemd/system, so systemctl mask can put its symlink there. systemctl mask
+// --force would do the same but destroy the only copy of the unit, which recovery
+// needs. A masked unit is a symlink, so a repeat call finds nothing to move.
+func (s *NodeAgentServer) parkKubeletUnit(ctx context.Context) {
+	path := s.resolveFilePath(kubeletUnitPath)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if err := os.Rename(path, path+containedUnitSuffix); err != nil {
+		slog.WarnContext(ctx, "could not park the kubelet unit before masking it", "path", path, "err", err)
+	}
 }
 
 // kubeletUnitRunning reports whether is-active output means the unit may still be

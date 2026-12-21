@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,10 +37,13 @@ type containRunner struct {
 	kubeletActive  string
 	// kubeletSurvivesKill keeps the kubelet "active" however often it is killed.
 	kubeletSurvivesKill bool
-	// maskErr, killErr and stopErr are the exit status of those commands. Exit
-	// statuses are not what the code under test relies on, so most tests leave
-	// them nil and one sets them to prove they are ignored.
+	// killErr is the exit status of systemctl kill. Exit statuses are not what the
+	// code under test relies on, so most tests leave it nil and one sets it to prove
+	// it is ignored.
 	killErr error
+	// unitFile, when set, is where the kubelet unit lives. Like systemd, mask fails
+	// while a regular file is there, because it will not replace one.
+	unitFile string
 
 	// containers is the running container IDs per container name.
 	containers map[string][]string
@@ -71,6 +76,9 @@ func (r *containRunner) Run(name string, args []string, _ *nvkeutils.CommandOpti
 	r.record(name, args)
 	switch {
 	case name == "systemctl" && len(args) > 0 && args[0] == "mask":
+		if info, err := os.Lstat(r.unitFile); r.unitFile != "" && err == nil && info.Mode().IsRegular() {
+			return nil, errors.New("Failed to mask unit: File '" + r.unitFile + "' already exists")
+		}
 		r.kubeletEnabled = "masked"
 	case name == "systemctl" && len(args) > 0 && args[0] == "kill":
 		if r.killErr != nil {
@@ -364,4 +372,53 @@ func TestContainNodeStopsRetryingWhenTheContextEnds(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("ContainNode kept waiting after its context ended")
 	}
+}
+
+// systemctl mask will not replace a regular file in /etc/systemd/system, which is
+// where some node images keep the kubelet unit. The unit has to be parked first, or
+// the kubelet stays unmasked and a reboot brings it, etcd and the apiserver back.
+func TestContainNodeParksAKubeletUnitThatIsARegularFile(t *testing.T) {
+	fastContain(t)
+	root := t.TempDir()
+	unit := filepath.Join(root, kubeletUnitPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(unit), 0o755))
+	require.NoError(t, os.WriteFile(unit, []byte("[Unit]\nDescription=kubelet\n"), 0o644))
+	runner := newContainRunner()
+	runner.unitFile = unit
+	server := containTestServer(ControlPlaneRole, runner)
+	server.RootPath = root
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.True(t, response.GetContained(), "%v", response.GetSteps())
+	_, statErr := os.Lstat(unit)
+	assert.True(t, errors.Is(statErr, os.ErrNotExist), "the unit file is moved out of the way")
+	parked, err := os.ReadFile(unit + containedUnitSuffix)
+	require.NoError(t, err, "the unit is kept for recovery, not destroyed")
+	assert.Equal(t, "[Unit]\nDescription=kubelet\n", string(parked))
+
+	// A second call finds the unit already parked and masked.
+	again, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+	require.NoError(t, err)
+	assert.True(t, again.GetContained())
+}
+
+func TestContainNodeLeavesAMaskedKubeletUnitAlone(t *testing.T) {
+	fastContain(t)
+	root := t.TempDir()
+	unit := filepath.Join(root, kubeletUnitPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(unit), 0o755))
+	require.NoError(t, os.Symlink("/dev/null", unit))
+	runner := newContainRunner()
+	runner.unitFile = unit
+	server := containTestServer(ControlPlaneRole, runner)
+	server.RootPath = root
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.True(t, response.GetContained())
+	_, statErr := os.Lstat(unit + containedUnitSuffix)
+	assert.True(t, errors.Is(statErr, os.ErrNotExist), "nothing is parked when the unit is already a symlink")
 }

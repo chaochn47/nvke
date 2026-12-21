@@ -10,7 +10,10 @@
 # graceful shutdown and no readiness gate.
 #
 #   1. Mask the kubelet, so a reboot or any restart of the unit cannot bring it
-#      back, then kill it.
+#      back, then kill it. A unit that is a regular file in /etc/systemd/system
+#      cannot be masked in place, so it is first renamed to kubelet.service.nvke-contained.
+#      Recovery is `systemctl unmask kubelet`, renaming the unit back, and
+#      `systemctl enable --now kubelet`: masking also removes the boot enablement.
 #   2. Kill the kube-apiserver and etcd containers through the CRI with a zero
 #      timeout, which sends SIGKILL at once. The kubelet goes first so nothing
 #      restarts them.
@@ -41,6 +44,7 @@ set -u
 attempts=${NVKE_CONTAIN_ATTEMPTS:-5}
 interval=${NVKE_CONTAIN_INTERVAL:-1}
 kubelet_unit=kubelet
+kubelet_unit_file=${NVKE_CONTAIN_KUBELET_UNIT_FILE:-/etc/systemd/system/kubelet.service}
 
 contained=true
 
@@ -55,6 +59,13 @@ report() {
 }
 
 contain_kubelet() {
+	# systemctl mask refuses to replace a regular file in /etc/systemd/system, which
+	# is where some node images put the kubelet unit, and --force would destroy the
+	# only copy. Park it instead. A masked unit is a symlink to /dev/null, so a second
+	# run finds no regular file and does nothing here.
+	if [ -f "$kubelet_unit_file" ] && [ ! -L "$kubelet_unit_file" ]; then
+		mv "$kubelet_unit_file" "$kubelet_unit_file.nvke-contained" >/dev/null 2>&1 || true
+	fi
 	systemctl mask "$kubelet_unit" >/dev/null 2>&1 || true
 
 	enabled=

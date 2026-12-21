@@ -29,7 +29,14 @@ const (
 const systemctlStub = `#!/bin/sh
 echo "systemctl $*" >> "$STUB_DIR/calls"
 case $1 in
-mask) echo masked > "$STUB_DIR/enabled" ;;
+mask)
+	# Like systemd, refuse to replace a regular file where the unit lives.
+	if [ -f "$NVKE_CONTAIN_KUBELET_UNIT_FILE" ] && [ ! -L "$NVKE_CONTAIN_KUBELET_UNIT_FILE" ]; then
+		echo "Failed to mask unit: File '$NVKE_CONTAIN_KUBELET_UNIT_FILE' already exists" >&2
+		exit 1
+	fi
+	echo masked > "$STUB_DIR/enabled"
+	;;
 kill) [ -f "$STUB_DIR/kubelet-survives" ] || echo inactive > "$STUB_DIR/active" ;;
 is-enabled) cat "$STUB_DIR/enabled"; [ "$(cat "$STUB_DIR/enabled")" = masked ] && exit 1 ;;
 is-active) cat "$STUB_DIR/active"; [ "$(cat "$STUB_DIR/active")" = active ] || exit 3 ;;
@@ -99,6 +106,12 @@ func newContainFixture(t *testing.T) *containFixture {
 	return f
 }
 
+// unitFile is where the stubbed kubelet unit would live. It does not exist until a
+// test creates it.
+func (f *containFixture) unitFile() string {
+	return filepath.Join(f.dir, "kubelet.service")
+}
+
 func (f *containFixture) write(name, body string) {
 	f.t.Helper()
 	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o644)) //nolint:gosec // test state
@@ -118,7 +131,8 @@ func (f *containFixture) run(name string, args ...string) (string, int) {
 	f.t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(),
-		"PATH="+f.path, "STUB_DIR="+f.dir, "NVKE_CONTAIN_INTERVAL=0", "NVKE_CONTAIN_ATTEMPTS=3")
+		"PATH="+f.path, "STUB_DIR="+f.dir, "NVKE_CONTAIN_INTERVAL=0", "NVKE_CONTAIN_ATTEMPTS=3",
+		"NVKE_CONTAIN_KUBELET_UNIT_FILE="+f.unitFile())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -154,6 +168,22 @@ func TestContainNodeScriptContainsEverything(t *testing.T) {
 	assert.Less(t, kill, crictlStop, "the kubelet goes before any container")
 	assert.Contains(t, calls, "crictl stop --timeout 0 etcd-1")
 	assert.Empty(t, strings.TrimSpace(f.read("containers.kube-apiserver")))
+}
+
+// systemctl mask will not replace a regular unit file, so the script must park it.
+func TestContainNodeScriptParksAKubeletUnitThatIsARegularFile(t *testing.T) {
+	f := newContainFixture(t)
+	f.write("kubelet.service", "[Unit]\nDescription=kubelet\n")
+
+	out, rc := f.run("sh", nodeScriptPath)
+
+	assert.Equal(t, 0, rc, out)
+	assert.Contains(t, out, "kubelet\tverified")
+	assert.NoFileExists(t, f.unitFile())
+	assert.Equal(t, "[Unit]\nDescription=kubelet\n", f.read("kubelet.service.nvke-contained"), "the unit is kept for recovery")
+
+	out, rc = f.run("sh", nodeScriptPath)
+	assert.Equal(t, 0, rc, out)
 }
 
 func TestContainNodeScriptIsIdempotent(t *testing.T) {
