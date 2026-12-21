@@ -362,6 +362,29 @@ service NodeAgent {
   //                        malformed flag op).
   rpc PatchAPIServerManifest(PatchAPIServerManifestRequest) returns (PatchAPIServerManifestResponse) {}
 
+  // ContainNode immediately and forcibly takes this node's Kubernetes
+  // components out of service, for a leaked cluster CA key. It sacrifices
+  // availability on purpose: there is no drain, no graceful shutdown and no
+  // readiness gate.
+  //
+  // Every node: the kubelet is masked, so a reboot or any other restart of the
+  // unit cannot bring it back, and then it is killed. Control-plane nodes (and a
+  // node whose role is not recorded, which gets the superset) also kill the
+  // kube-apiserver and etcd containers through the CRI. The kubelet goes first
+  // so nothing restarts the static pods.
+  //
+  // It does not take the static-pod mutation lock, so it never queues behind a
+  // graceful shutdown, a defragmentation or a certificate renewal.
+  //
+  // Idempotent: each step is judged by the state it leaves, not by the exit
+  // status of its command, so a re-run on a contained node reports contained.
+  //
+  // Two-lane contract: whether the node is contained, and what each step found,
+  // ride on the response with a NIL gRPC error, so a partial containment is not
+  // mistaken for success. A gRPC error is returned only when the request could
+  // not be attempted.
+  rpc ContainNode(ContainNodeRequest) returns (ContainNodeResponse) {}
+
   // BeginSharedMaterialReceive creates a one-time key on a joining
   // control-plane node for cluster_id, replacing any pending key, and returns
   // its public half. The node records cluster_id, and InstallSharedMaterial
@@ -1609,4 +1632,33 @@ message GetKubeadmJoinCommandRequest {}
 message GetKubeadmJoinCommandResponse {
   // kubeadm join <endpoint> --token <token> --discovery-token-ca-cert-hash <hash>
   string join_command = 1;
+}
+
+message ContainNodeRequest {
+  // The authenticated identity that asked for containment. The agent writes it
+  // to its audit log before it acts. It is not an authorization decision: the
+  // caller has already been authenticated by mTLS.
+  string requested_by = 1;
+  // Free-text reason, written to the audit log.
+  string reason = 2;
+}
+
+message ContainNodeResponse {
+  // The role the agent recorded for this node: "controlplane", "worker", or
+  // empty when none is recorded.
+  string role = 1;
+  // True only when every step was verified. False means the node may still be
+  // serving; the caller must treat it as not contained.
+  bool contained = 2;
+  // One entry per step, in the order the agent ran them.
+  repeated ContainNodeStep steps = 3;
+}
+
+message ContainNodeStep {
+  // The step: "kubelet", "kube-apiserver" or "etcd".
+  string name = 1;
+  // True when the state the step is meant to leave was verified.
+  bool verified = 2;
+  // What the step found or why it could not verify; empty when verified.
+  string detail = 3;
 }

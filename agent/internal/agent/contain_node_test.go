@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/dsx-ai-factory/nvke/agent/pkg/agent/proto"
+	nvkeutils "github.com/dsx-ai-factory/nvke/agent/pkg/utils"
+)
+
+// containRunner fakes systemctl and crictl for ContainNode. It models state, not
+// scripts: killing the kubelet changes what is-active reports, and stopping a
+// container removes it from the listing, so a test asserts on the end state and
+// on the order of the calls.
+type containRunner struct {
+	mu    sync.Mutex
+	calls []string
+
+	// kubeletEnabled and kubeletActive are what systemctl is-enabled and is-active
+	// print. mask sets the first; a successful kill sets the second to "inactive".
+	kubeletEnabled string
+	kubeletActive  string
+	// kubeletSurvivesKill keeps the kubelet "active" however often it is killed.
+	kubeletSurvivesKill bool
+	// maskErr, killErr and stopErr are the exit status of those commands. Exit
+	// statuses are not what the code under test relies on, so most tests leave
+	// them nil and one sets them to prove they are ignored.
+	killErr error
+
+	// containers is the running container IDs per container name.
+	containers map[string][]string
+	// survivors never leave the listing, whatever is done to them.
+	survivors map[string]bool
+	// listErr fails crictl ps.
+	listErr error
+}
+
+func newContainRunner() *containRunner {
+	return &containRunner{
+		kubeletEnabled: "enabled",
+		kubeletActive:  "active",
+		containers: map[string][]string{
+			"kube-apiserver": {"api-1"},
+			"etcd":           {"etcd-1"},
+		},
+	}
+}
+
+func (r *containRunner) record(name string, args []string) string {
+	call := strings.Join(append([]string{name}, args...), " ")
+	r.calls = append(r.calls, call)
+	return call
+}
+
+func (r *containRunner) Run(name string, args []string, _ *nvkeutils.CommandOptions) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.record(name, args)
+	switch {
+	case name == "systemctl" && len(args) > 0 && args[0] == "mask":
+		r.kubeletEnabled = "masked"
+	case name == "systemctl" && len(args) > 0 && args[0] == "kill":
+		if r.killErr != nil {
+			return nil, r.killErr
+		}
+		if !r.kubeletSurvivesKill {
+			r.kubeletActive = "inactive"
+		}
+	case name == "crictl" && len(args) >= 4 && args[0] == "stop":
+		id := args[len(args)-1]
+		for containerName, ids := range r.containers {
+			if r.survivors[containerName] {
+				continue
+			}
+			kept := ids[:0:0]
+			for _, existing := range ids {
+				if existing != id {
+					kept = append(kept, existing)
+				}
+			}
+			r.containers[containerName] = kept
+		}
+	}
+	return nil, nil
+}
+
+func (r *containRunner) RunSplitOutput(name string, args []string, _ *nvkeutils.CommandOptions) (nvkeutils.CommandOutput, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.record(name, args)
+	if name == "systemctl" && len(args) == 2 {
+		switch args[0] {
+		case "is-enabled":
+			// Real systemctl prints "masked" and exits 1.
+			return nvkeutils.CommandOutput{Stdout: []byte(r.kubeletEnabled + "\n")}, errors.New("exit status 1")
+		case "is-active":
+			return nvkeutils.CommandOutput{Stdout: []byte(r.kubeletActive + "\n")}, errors.New("exit status 3")
+		}
+	}
+	if name == "crictl" && len(args) > 0 && args[0] == "ps" {
+		if r.listErr != nil {
+			return nvkeutils.CommandOutput{Stderr: []byte("cannot connect to containerd")}, r.listErr
+		}
+		var containerName string
+		for i, arg := range args {
+			if arg == "--label" && i+1 < len(args) {
+				containerName = strings.TrimPrefix(args[i+1], "io.kubernetes.container.name=")
+			}
+		}
+		type container struct {
+			ID string `json:"id"`
+		}
+		var out struct {
+			Containers []container `json:"containers"`
+		}
+		for _, id := range r.containers[containerName] {
+			out.Containers = append(out.Containers, container{ID: id})
+		}
+		body, err := json.Marshal(out)
+		return nvkeutils.CommandOutput{Stdout: body}, err
+	}
+	return nvkeutils.CommandOutput{}, nil
+}
+
+func (r *containRunner) RunDetached(name string, args []string, _ *nvkeutils.CommandOptions) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.record(name, args)
+	return nil
+}
+
+func (r *containRunner) callIndex(prefix string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, call := range r.calls {
+		if strings.HasPrefix(call, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (r *containRunner) hasCall(prefix string) bool {
+	return r.callIndex(prefix) >= 0
+}
+
+func fastContain(t *testing.T) {
+	t.Helper()
+	previous := containPollInterval
+	containPollInterval = time.Millisecond
+	t.Cleanup(func() { containPollInterval = previous })
+}
+
+func containTestServer(role string, runner nvkeutils.CommandRunner) *NodeAgentServer {
+	return &NodeAgentServer{Runner: runner, NodeStatus: &NodeStatus{Role: role}}
+}
+
+func stepsByName(response *pb.ContainNodeResponse) map[string]*pb.ContainNodeStep {
+	out := map[string]*pb.ContainNodeStep{}
+	for _, step := range response.GetSteps() {
+		out[step.GetName()] = step
+	}
+	return out
+}
+
+func stepNames(response *pb.ContainNodeResponse) []string {
+	names := []string{}
+	for _, step := range response.GetSteps() {
+		names = append(names, step.GetName())
+	}
+	return names
+}
+
+func TestContainNodeControlPlane(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	server := containTestServer(ControlPlaneRole, runner)
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{RequestedBy: "admin", Reason: "key leaked"})
+
+	require.NoError(t, err)
+	assert.True(t, response.GetContained())
+	assert.Equal(t, ControlPlaneRole, response.GetRole())
+	assert.Equal(t, []string{"kubelet", "kube-apiserver", "etcd"}, stepNames(response))
+	for _, step := range response.GetSteps() {
+		assert.True(t, step.GetVerified(), "step %s: %s", step.GetName(), step.GetDetail())
+		assert.Empty(t, step.GetDetail())
+	}
+
+	// The kubelet is masked before it is killed, and it goes before any container,
+	// so nothing can restart a static pod or the kubelet itself.
+	mask := runner.callIndex("systemctl mask kubelet")
+	kill := runner.callIndex("systemctl kill")
+	crictlStop := runner.callIndex("crictl stop")
+	require.GreaterOrEqual(t, mask, 0)
+	assert.Less(t, mask, kill)
+	assert.Less(t, kill, crictlStop)
+
+	// SIGKILL through the CRI, not a grace period.
+	assert.True(t, runner.hasCall("crictl stop --timeout 0 api-1"))
+	assert.True(t, runner.hasCall("crictl stop --timeout 0 etcd-1"))
+	assert.True(t, runner.hasCall("systemctl kill --kill-whom=all --signal=SIGKILL kubelet"))
+}
+
+func TestContainNodeWorkerStopsOnlyTheKubelet(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	server := containTestServer(WorkerRole, runner)
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.True(t, response.GetContained())
+	assert.Equal(t, []string{"kubelet"}, stepNames(response))
+	assert.False(t, runner.hasCall("crictl"), "a worker must not touch the CRI")
+}
+
+func TestContainNodeWithoutARecordedRoleGetsTheSuperset(t *testing.T) {
+	fastContain(t)
+	for name, server := range map[string]*NodeAgentServer{
+		"empty role":    containTestServer("", newContainRunner()),
+		"no node state": {Runner: newContainRunner()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+			require.NoError(t, err)
+			assert.True(t, response.GetContained())
+			assert.Equal(t, []string{"kubelet", "kube-apiserver", "etcd"}, stepNames(response))
+		})
+	}
+}
+
+func TestContainNodeIsIdempotent(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	server := containTestServer(ControlPlaneRole, runner)
+
+	first, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+	require.NoError(t, err)
+	require.True(t, first.GetContained())
+
+	// The second call finds a masked, stopped kubelet and no containers. systemctl
+	// kill on a stopped unit fails; the call must still report contained, because
+	// the state is what counts.
+	runner.killErr = errors.New("Unit kubelet.service is not loaded")
+	second, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.True(t, second.GetContained())
+}
+
+func TestContainNodeReportsAKubeletThatWillNotDieAndStillKillsTheRest(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	runner.kubeletSurvivesKill = true
+	server := containTestServer(ControlPlaneRole, runner)
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.False(t, response.GetContained())
+	steps := stepsByName(response)
+	assert.False(t, steps["kubelet"].GetVerified())
+	assert.Contains(t, steps["kubelet"].GetDetail(), "active")
+	// A live kubelet is no reason to leave the apiserver and etcd running.
+	assert.True(t, steps["kube-apiserver"].GetVerified())
+	assert.True(t, steps["etcd"].GetVerified())
+}
+
+func TestContainNodeReportsAContainerThatSurvives(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	runner.survivors = map[string]bool{"etcd": true}
+	server := containTestServer(ControlPlaneRole, runner)
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	require.NoError(t, err)
+	assert.False(t, response.GetContained())
+	steps := stepsByName(response)
+	assert.True(t, steps["kube-apiserver"].GetVerified())
+	assert.False(t, steps["etcd"].GetVerified())
+	assert.Contains(t, steps["etcd"].GetDetail(), "still running")
+}
+
+func TestContainNodeReportsAnUnreachableRuntime(t *testing.T) {
+	fastContain(t)
+	runner := newContainRunner()
+	runner.listErr = errors.New("exit status 1")
+	server := containTestServer(ControlPlaneRole, runner)
+
+	response, err := server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+
+	// Not a gRPC error: the kubelet step still ran and held, and the caller needs
+	// the per-step result to see which parts did.
+	require.NoError(t, err)
+	assert.False(t, response.GetContained())
+	steps := stepsByName(response)
+	assert.True(t, steps["kubelet"].GetVerified())
+	assert.False(t, steps["kube-apiserver"].GetVerified())
+	assert.Contains(t, steps["kube-apiserver"].GetDetail(), "could not list")
+}
+
+func TestContainNodeRejectsANilRequest(t *testing.T) {
+	_, err := containTestServer(ControlPlaneRole, newContainRunner()).ContainNode(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// Containment must not queue behind a graceful shutdown, a defragmentation or a
+// certificate renewal, which hold this lock for minutes.
+func TestContainNodeDoesNotWaitForTheStaticPodMutationLock(t *testing.T) {
+	fastContain(t)
+	server := containTestServer(ControlPlaneRole, newContainRunner())
+	server.staticPodMutationMu.Lock()
+	defer server.staticPodMutationMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = server.ContainNode(context.Background(), &pb.ContainNodeRequest{})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ContainNode blocked on staticPodMutationMu")
+	}
+}
+
+func TestContainNodeStopsRetryingWhenTheContextEnds(t *testing.T) {
+	previous := containPollInterval
+	containPollInterval = time.Hour
+	t.Cleanup(func() { containPollInterval = previous })
+	runner := newContainRunner()
+	runner.kubeletSurvivesKill = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	done := make(chan *pb.ContainNodeResponse)
+	go func() {
+		response, _ := containTestServer(WorkerRole, runner).ContainNode(ctx, &pb.ContainNodeRequest{})
+		done <- response
+	}()
+
+	select {
+	case response := <-done:
+		assert.False(t, response.GetContained())
+	case <-time.After(5 * time.Second):
+		t.Fatal("ContainNode kept waiting after its context ended")
+	}
+}
